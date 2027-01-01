@@ -73,7 +73,10 @@ enum {
   MAILSMTP_ERROR_CONNECTION_REFUSED,
   MAILSMTP_ERROR_AUTH_AUTHENTICATION_FAILED,
   MAILSMTP_ERROR_SSL,
-  MAILSMTP_ERROR_CLIENTID_NOT_SUPPORTED
+  MAILSMTP_ERROR_CLIENTID_NOT_SUPPORTED,
+  /* the whole message was sent but the reply to it never arrived:
+     the server may or may not have accepted it */
+  MAILSMTP_ERROR_DATA_RESPONSE_LOST
 };
 
 enum {
