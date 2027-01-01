@@ -63,6 +63,9 @@
 #ifdef HAVE_NETINET_IN_H
 #	include <netinet/in.h>
 #endif
+#ifndef WIN32
+#	include <netinet/tcp.h>
+#endif
 #include <string.h>
 #include <stdlib.h>
 #ifdef HAVE_UNISTD_H
@@ -431,6 +434,52 @@ static int send_data(mailsmtp * session, const char * message, size_t size);
    send buffer when send_data() returns. */
 #define DATA_RESPONSE_TIMEOUT (10 * 60)
 
+/* When the network goes away, no data means no error either. Let the system
+   check the connection, so that the long wait ends within about a minute if
+   the server can't be reached anymore. A server that is only slow still
+   answers these checks. */
+#define DATA_RESPONSE_KEEPALIVE_IDLE 15
+#define DATA_RESPONSE_KEEPALIVE_INTERVAL 10
+#define DATA_RESPONSE_KEEPALIVE_COUNT 4
+#define DATA_RESPONSE_UNREACHABLE_DELAY 60
+
+static void detect_unreachable_server(mailstream_low * low)
+{
+#ifndef WIN32
+  int fd;
+  int value;
+
+  fd = mailstream_low_get_fd(low);
+  if (fd < 0)
+    return;
+
+  value = 1;
+  setsockopt(fd, SOL_SOCKET, SO_KEEPALIVE, &value, sizeof(value));
+  value = DATA_RESPONSE_KEEPALIVE_IDLE;
+#if defined(TCP_KEEPALIVE)
+  setsockopt(fd, IPPROTO_TCP, TCP_KEEPALIVE, &value, sizeof(value));
+#elif defined(TCP_KEEPIDLE)
+  setsockopt(fd, IPPROTO_TCP, TCP_KEEPIDLE, &value, sizeof(value));
+#endif
+#ifdef TCP_KEEPINTVL
+  value = DATA_RESPONSE_KEEPALIVE_INTERVAL;
+  setsockopt(fd, IPPROTO_TCP, TCP_KEEPINTVL, &value, sizeof(value));
+#endif
+#ifdef TCP_KEEPCNT
+  value = DATA_RESPONSE_KEEPALIVE_COUNT;
+  setsockopt(fd, IPPROTO_TCP, TCP_KEEPCNT, &value, sizeof(value));
+#endif
+  /* the same for the end of the message, while it hasn't been acknowledged */
+#if defined(TCP_RXT_CONNDROPTIME)
+  value = DATA_RESPONSE_UNREACHABLE_DELAY;
+  setsockopt(fd, IPPROTO_TCP, TCP_RXT_CONNDROPTIME, &value, sizeof(value));
+#elif defined(TCP_USER_TIMEOUT)
+  value = DATA_RESPONSE_UNREACHABLE_DELAY * 1000;
+  setsockopt(fd, IPPROTO_TCP, TCP_USER_TIMEOUT, &value, sizeof(value));
+#endif
+#endif
+}
+
 static int read_data_response(mailsmtp * session)
 {
   mailstream_low * low;
@@ -438,6 +487,7 @@ static int read_data_response(mailsmtp * session)
   int r;
 
   low = mailstream_get_low(session->stream);
+  detect_unreachable_server(low);
   timeout = mailstream_low_get_timeout(low);
   if (timeout < DATA_RESPONSE_TIMEOUT)
     mailstream_low_set_timeout(low, DATA_RESPONSE_TIMEOUT);
