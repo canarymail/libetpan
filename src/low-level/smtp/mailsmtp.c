@@ -424,6 +424,29 @@ int mailsmtp_data(mailsmtp * session)
 
 static int send_data(mailsmtp * session, const char * message, size_t size);
 
+/* RFC 5321 4.5.3.2.6: the server owns the message once it replies to the end
+   of the data, so the client has to wait at least 10 minutes for that reply.
+   Giving up earlier makes the client send again a message that was accepted.
+   The wait also covers the part of the message that is still in the system's
+   send buffer when send_data() returns. */
+#define DATA_RESPONSE_TIMEOUT (10 * 60)
+
+static int read_data_response(mailsmtp * session)
+{
+  mailstream_low * low;
+  time_t timeout;
+  int r;
+
+  low = mailstream_get_low(session->stream);
+  timeout = mailstream_low_get_timeout(low);
+  if (timeout < DATA_RESPONSE_TIMEOUT)
+    mailstream_low_set_timeout(low, DATA_RESPONSE_TIMEOUT);
+  r = read_response(session);
+  mailstream_low_set_timeout(low, timeout);
+
+  return r;
+}
+
 int mailsmtp_data_message(mailsmtp * session,
 			   const char * message,
 			   size_t size)
@@ -434,7 +457,7 @@ int mailsmtp_data_message(mailsmtp * session,
   if (r == -1)
     return MAILSMTP_ERROR_STREAM;
 
-  r = read_response(session);
+  r = read_data_response(session);
 
   switch(r) {
   case 250:
@@ -453,7 +476,7 @@ int mailsmtp_data_message(mailsmtp * session,
     return MAILSMTP_ERROR_INSUFFICIENT_SYSTEM_STORAGE;
 
   case 0:
-    return MAILSMTP_ERROR_STREAM;
+    return MAILSMTP_ERROR_DATA_RESPONSE_LOST;
 
   default:
     return MAILSMTP_ERROR_UNEXPECTED_CODE;
@@ -542,7 +565,7 @@ int mailsmtp_data_message_quit_no_disconnect(mailsmtp * session,
     return MAILSMTP_ERROR_STREAM;
   
   r = send_quit(session);
-  r = read_response(session);
+  r = read_data_response(session);
   
   switch(r) {
     case 250:
@@ -561,7 +584,7 @@ int mailsmtp_data_message_quit_no_disconnect(mailsmtp * session,
       return MAILSMTP_ERROR_INSUFFICIENT_SYSTEM_STORAGE;
       
     case 0:
-      return MAILSMTP_ERROR_STREAM;
+      return MAILSMTP_ERROR_DATA_RESPONSE_LOST;
       
     default:
       return MAILSMTP_ERROR_UNEXPECTED_CODE;
@@ -1277,6 +1300,8 @@ const char * mailsmtp_strerror(int errnum)
     return "Login failed";
   case MAILSMTP_ERROR_CLIENTID_NOT_SUPPORTED:
     return "ClientID not supported by server";
+  case MAILSMTP_ERROR_DATA_RESPONSE_LOST:
+    return "No reply after the message was sent";
   default:
     return "Unknown error code";
   }
